@@ -206,17 +206,17 @@ run "entity_query_derives_a_stable_name_and_builds_its_body" {
     entity_queries = {
       failed-logons = {
         title             = "Failed sign-ins"
-        content           = "{{Count}} failed sign-ins for {{Entity.Name}}"
+        content           = "{{Count}} failed sign-ins with result {{ResultType}}"
         input_entity_type = "Account"
 
         query = <<-KQL
           SigninLogs
-          | where UserPrincipalName =~ '{{Entity.Name}}'
-          | where ResultType != 0
-          | summarize Count = count() by ResultType
+          | where UserPrincipalName =~ '{{Account_Name}}@{{Account_UPNSuffix}}'
+          | where ResultType != "0"
+          | project TimeGenerated, UserPrincipalName, ResultType
         KQL
 
-        required_input_fields_sets = [["Name"]]
+        required_input_fields_sets = [["Account_Name", "Account_UPNSuffix"]]
         description                = "Failed sign-ins for this account, so a password spray shows on the entity timeline."
       }
     }
@@ -243,7 +243,7 @@ run "entity_query_derives_a_stable_name_and_builds_its_body" {
   }
 
   assert {
-    condition     = azapi_resource.entity_queries["failed-logons"].body.properties.requiredInputFieldsSets == tolist([tolist(["Name"])])
+    condition     = azapi_resource.entity_queries["failed-logons"].body.properties.requiredInputFieldsSets == tolist([tolist(["Account_Name", "Account_UPNSuffix"])])
     error_message = "The required input field sets should pass through as a list of lists."
   }
 
@@ -260,10 +260,10 @@ run "entity_query_name_can_be_overridden_for_adoption" {
     entity_queries = {
       failed-logons = {
         title                      = "Failed sign-ins"
-        content                    = "Failed sign-ins for {{Entity.Name}}"
+        content                    = "{{Count}} failed sign-ins"
         input_entity_type          = "Account"
-        query                      = "SigninLogs | where UserPrincipalName =~ '{{Entity.Name}}'"
-        required_input_fields_sets = [["Name"]]
+        query                      = "SigninLogs | where UserId == '{{Account_AadUserId}}'"
+        required_input_fields_sets = [["Account_AadUserId"]]
         name                       = "11111111-2222-3333-4444-555555555555"
       }
     }
@@ -282,10 +282,10 @@ run "entity_query_omits_absent_optional_properties" {
     entity_queries = {
       process-tree = {
         title                      = "Process tree"
-        content                    = "Processes on {{Entity.HostName}}"
+        content                    = "{{Count}} starts of {{FileName}}"
         input_entity_type          = "Host"
-        query                      = "DeviceProcessEvents | where DeviceName =~ '{{Entity.HostName}}'"
-        required_input_fields_sets = [["HostName"]]
+        query                      = "DeviceProcessEvents | where DeviceName =~ '{{Host_HostName}}.{{Host_DnsDomain}}'"
+        required_input_fields_sets = [["Host_HostName", "Host_DnsDomain"]]
       }
     }
   }
@@ -316,7 +316,7 @@ run "rejects_an_unknown_entity_type" {
         content                    = "Bad"
         input_entity_type          = "Kubernetes"
         query                      = "SigninLogs"
-        required_input_fields_sets = [["Name"]]
+        required_input_fields_sets = [["Account_Name"]]
       }
     }
   }
@@ -352,7 +352,7 @@ run "rejects_an_entity_query_with_an_empty_field_set" {
         content                    = "Empty"
         input_entity_type          = "Account"
         query                      = "SigninLogs"
-        required_input_fields_sets = [["Name"], []]
+        required_input_fields_sets = [["Account_Name"], []]
       }
     }
   }
@@ -370,10 +370,90 @@ run "rejects_a_blank_query" {
         content                    = "Blank"
         input_entity_type          = "Account"
         query                      = "   "
-        required_input_fields_sets = [["Name"]]
+        required_input_fields_sets = [["Account_Name"]]
       }
     }
   }
 
   expect_failures = [var.entity_queries]
+}
+
+# ---------------------------------------------------------------------------------------------
+# The checks, which warn and never stop a run.
+# ---------------------------------------------------------------------------------------------
+run "warns_about_an_activity_that_names_no_identifier" {
+  command = plan
+
+  variables {
+    entity_queries = {
+      everybody = {
+        title                      = "Failed sign-ins"
+        content                    = "{{Count}} failed sign-ins"
+        input_entity_type          = "Account"
+        query                      = "SigninLogs | where UserPrincipalName =~ '{{Entity.Name}}'"
+        required_input_fields_sets = [["Account_Name"]]
+      }
+    }
+  }
+
+  expect_failures = [check.entity_queries_name_their_entity]
+}
+
+run "warns_about_an_identifier_that_no_set_asks_for" {
+  command = plan
+
+  variables {
+    entity_queries = {
+      failed-logons = {
+        title                      = "Failed sign-ins"
+        content                    = "{{Count}} failed sign-ins"
+        input_entity_type          = "Account"
+        query                      = "SigninLogs | where UserPrincipalName =~ '{{Account_Name}}@{{Account_UPNSuffix}}'"
+        required_input_fields_sets = [["Account_Name"], ["Account_AadUserId"]]
+      }
+    }
+  }
+
+  expect_failures = [check.entity_query_identifiers_are_required]
+}
+
+# Several ways to find the same host, joined with or, each asked for by one of the sets.
+run "alternative_identifiers_do_not_warn" {
+  command = plan
+
+  variables {
+    entity_queries = {
+      accounts-deleted = {
+        title             = "Accounts deleted"
+        content           = "On {{Computer}} the account {{TargetAccount}} was deleted"
+        input_entity_type = "Host"
+
+        query = <<-KQL
+          SecurityEvent
+          | where EventID == 4726
+          | where (Computer startswith '{{Host_HostName}}.' and Computer endswith '.{{Host_DnsDomain}}') or SourceComputerId == '{{ Host_OMSAgentID }}'
+          | project TimeGenerated, Computer, TargetAccount
+        KQL
+
+        required_input_fields_sets = [["Host_HostName", "Host_DnsDomain"], ["Host_OMSAgentID"]]
+      }
+    }
+  }
+
+  assert {
+    condition     = local.entity_query_identifiers["accounts-deleted"] == tolist(["Host_HostName", "Host_DnsDomain", "Host_OMSAgentID"])
+    error_message = "Every identifier of the host in the query should be found, with or without spaces in the braces."
+  }
+}
+
+run "warns_about_ueba_without_entity_analytics" {
+  command = plan
+
+  variables {
+    ueba = {
+      data_sources = ["SigninLogs"]
+    }
+  }
+
+  expect_failures = [check.ueba_has_entity_analytics]
 }

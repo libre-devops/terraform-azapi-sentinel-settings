@@ -51,9 +51,9 @@ variable "ueba" {
     workspace: naming a table with no connector behind it is accepted by the API and simply
     produces no behavioural data, which looks identical to UEBA not working.
 
-    UEBA requires an Entra ID P2 or equivalent licence, and writes to the BehaviorAnalytics and
-    IdentityInfo tables. Enabling it changes ingestion volume, so it is a cost decision as well as
-    a detection one.
+    UEBA itself costs nothing extra, but it writes to tables of its own, such as BehaviorAnalytics
+    and IdentityInfo, which are billed like any other. The sign-in logs it reads need Entra ID P1 or
+    P2 before they can be sent to the workspace.
   EOT
 
   type = object({
@@ -152,26 +152,33 @@ variable "eyes_on_enabled" {
 
 variable "entity_queries" {
   description = <<-EOT
-    Custom entity activities, keyed by a caller chosen handle. These are the queries an analyst sees
-    on the timeline of an entity page when they pivot onto a user, host or IP, which is where a
-    triage decision actually gets made and is otherwise configured by hand in every estate.
+    Custom activities, keyed by a handle of your choice. Each is a query that adds rows to the
+    timeline of a user's or host's entity page, which is where an analyst decides what an alert
+    means, and is otherwise set up by hand in every workspace.
 
-    Only the Activity kind is creatable. Expansion and Insight queries are Microsoft supplied
+    Only the Activity kind can be created. Expansion and Insight queries are Microsoft's own
     templates and are read only.
 
-    query runs with the source entity's fields substituted in, referenced as {{Entity.FieldName}}.
-    required_input_fields_sets is a list of alternative field sets: the activity shows when the
-    entity carries EVERY field in ANY one set, so [["Name","NTDomain"],["AadUserId"]] means an
-    account resolved either way is enough. Get this wrong and the activity silently never appears,
-    which is the single most common reason a custom activity looks broken.
+    input_entity_type is Account or Host. The API lists more types, but Microsoft documents custom
+    activities for users and hosts only.
 
-    Because the sets are alternatives, any field the query or content SUBSTITUTES should appear in
-    every one of them. A field named in only some sets is absent whenever the entity matched through
-    one of the others, and the substitution renders empty rather than failing. A check block reports
-    this; it is advisory, because a deliberately optional substitution is legitimate.
+    query names the entity by its identifiers, and Sentinel needs at least one:
+      Account  {{Account_Sid}}, {{Account_AadUserId}}, or {{Account_Name}} together with
+               {{Account_NTDomain}} or {{Account_UPNSuffix}}
+      Host     {{Host_AzureID}}, {{Host_OMSAgentID}}, or {{Host_HostName}} or {{Host_NetBiosName}}
+               together with {{Host_NTDomain}} or {{Host_DnsDomain}}
+    The result needs TimeGenerated, which places a row on the timeline, and can have up to 10
+    columns.
 
-    content is the one line rendered on the timeline, and it may reference query result columns the
-    same way. Keep it short: it is a timeline row, not a report.
+    required_input_fields_sets says which identifiers an entity needs for the activity to run. The
+    sets are alternatives: [["Account_Name", "Account_UPNSuffix"], ["Account_AadUserId"]] is met by
+    an account with either. Put every identifier the query uses in one of them. With more than one
+    set, join the comparisons in the query with or, because an entity that meets one set may lack
+    what the others ask for. Check blocks warn about a query without an identifier and about an
+    identifier that no set asks for.
+
+    content is the line on the timeline. It can name the columns of the result, such as
+    {{IPAddress}}, and {{Count}}, which turns rows with the same values into one line.
 
     name overrides the generated resource name, which is otherwise derived deterministically from
     the map key. Set it only when adopting an activity that already exists.

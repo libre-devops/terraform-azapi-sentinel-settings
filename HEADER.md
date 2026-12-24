@@ -41,25 +41,30 @@ settings nobody can later account for, because nothing recorded who turned them 
   take over a setting enabled by hand, enable it here once so the module owns it, then set it to
   false.
 - **Custom entity activities.** `entity_queries` creates the queries an analyst sees on the timeline
-  of an entity page when they pivot onto a user, host or IP, which is where a triage decision
+  of an entity page when they pivot onto a user or a host, which is where a triage decision
   actually gets made. Only the `Activity` kind is creatable; Expansion and Insight queries are
   Microsoft supplied templates and read only.
 - **Stable names without a random provider.** Entity queries are GUID-named in the portal. Here the
   map key stays the readable handle and the deployed name derives from it with `uuidv5`, so it is
   stable across plans and applies, and overridable per query when adopting an activity that already
   exists.
-- **The subtle bug is caught statically.** `required_input_fields_sets` is a list of ALTERNATIVE
-  field sets: the activity runs when the entity satisfies any one of them. So a field the query
-  substitutes must appear in EVERY set, or the substitution renders empty whenever the entity
-  matched through a set that omits it. The query still runs and the timeline row still appears, just
-  wrong, which is worse than not appearing at all. A `check` block reports it, advisory rather than
-  fatal because a deliberately optional substitution is legitimate.
+- **Two quiet mistakes are caught at plan.** Sentinel ties an activity to its user or host through
+  identifiers in the query, such as `{{Account_Name}}`, and `required_input_fields_sets` says which
+  of them an entity must have. A `check` block warns about a query that names no identifier, and
+  about one that uses an identifier no set asks for.
 
 ### Preview API, deliberately
 
 `api_version` defaults to `2025-10-01-preview`. Both resource types are preview only: neither
 appears in any stable version, including `2025-09-01`, so there is no stable version to pin instead.
 The version is a variable, so a consumer is never pinned to this module's release cadence.
+
+### What the identity needs
+
+Contributor on the workspace's resource group, or Microsoft Sentinel Contributor on the workspace with
+Log Analytics Contributor on the resource group. UEBA also needs the Security Administrator role in
+Microsoft Entra ID, or equivalent permissions, and a workspace without resource locks. Microsoft lists
+this under [enable UEBA](https://learn.microsoft.com/en-us/azure/sentinel/enable-entity-behavior-analytics).
 
 ### What is deliberately not here
 
@@ -137,9 +142,7 @@ destroys it, defaulting to `minimal`, so nothing is left running). Releasing is 
 Terraform Registry picks up the tag.
 
 The test suite is plan-time and offline: `terraform init -backend=false && terraform test` needs no
-credentials. Note that `terraform test` treats a `check` block failure as a run failure, so the two
-advisory checks cannot be asserted from a passing run; they are exercised by hand against a
-deliberately broken configuration when they change.
+credentials.
 
 ## Security scan exceptions
 

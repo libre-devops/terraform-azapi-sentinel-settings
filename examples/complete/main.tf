@@ -64,49 +64,43 @@ module "sentinel_settings" {
   anomalies_enabled = true
   eyes_on_enabled   = true
 
-  # Custom activities on the entity page timeline. Every field these substitute appears in a
-  # required input field set, which is what stops the activity rendering an empty substitution when
-  # an entity happens to lack the field.
+  # Two activities for the timeline of an entity page, one for users and one for hosts. A query names its
+  # entity by identifiers such as {{Account_Name}}, and TimeGenerated has to be in the result.
   entity_queries = {
     failed-sign-ins = {
-      title             = "Failed sign-ins in the last 24 hours"
-      content           = "{{Count}} failed sign-ins, most recent result {{ResultType}}"
+      title             = "Failed sign-ins"
+      content           = "{{Count}} failed sign-ins from {{IPAddress}}: {{ResultDescription}}"
       input_entity_type = "Account"
       description       = "Failed sign-ins for this account, so a password spray or a stuck service credential is visible on the timeline without leaving the entity page."
 
       query = <<-KQL
         SigninLogs
-        | where TimeGenerated > ago(24h)
-        | where UserPrincipalName =~ '{{Entity.Name}}'
-        | where ResultType != 0
-        | summarize Count = count(), ResultType = arg_max(TimeGenerated, ResultType) by UserPrincipalName
+        | where UserPrincipalName =~ '{{Account_Name}}@{{Account_UPNSuffix}}'
+        | where ResultType != "0"
+        | project TimeGenerated, UserPrincipalName, IPAddress, AppDisplayName, ResultType, ResultDescription
       KQL
 
-      # One set, not two. It is tempting to add ["AadUserId"] as an alternative so the activity also
-      # runs for an account resolved only by object id, but the query substitutes {{Entity.Name}},
-      # and an account that matched through the AadUserId set need not carry Name. The activity
-      # would run and quietly compare against an empty string. The module's check block flags
-      # exactly this.
+      # Both, because the query puts the sign-in name together from the two. An account that Sentinel only
+      # knows by its object id has neither, and the activity does not run for it.
       required_input_fields_sets = [
-        ["Name"],
+        ["Account_Name", "Account_UPNSuffix"],
       ]
     }
 
     process-creation = {
-      title             = "Process creation in the last hour"
-      content           = "{{Count}} processes created on {{Entity.HostName}}"
+      title             = "Process creation"
+      content           = "{{Count}} starts of {{FileName}} by {{AccountName}}"
       input_entity_type = "Host"
-      description       = "Recent process creation on this host, so an analyst can judge whether an alert sits in a burst of activity or on a quiet machine."
+      description       = "Process creation on this host, so an analyst can judge whether an alert sits in a burst of activity or on a quiet machine."
 
       query = <<-KQL
         DeviceProcessEvents
-        | where TimeGenerated > ago(1h)
-        | where DeviceName =~ '{{Entity.HostName}}'
-        | summarize Count = count() by DeviceName
+        | where DeviceName =~ '{{Host_HostName}}.{{Host_DnsDomain}}'
+        | project TimeGenerated, DeviceName, FileName, AccountName
       KQL
 
       required_input_fields_sets = [
-        ["HostName"],
+        ["Host_HostName", "Host_DnsDomain"],
       ]
     }
   }

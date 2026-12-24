@@ -25,8 +25,8 @@ that is nil; on a real one it is a cost decision as well as a detection one.
 investigating a support case. It is enabled here to exercise the input. In a regulated estate it
 should be a deliberate, recorded decision rather than a default copied out of an example.
 
-Note the single `required_input_fields_sets` entry on the failed sign-ins activity, and the comment
-explaining why a tempting second alternative would be a latent bug.
+The two activities show the shape Sentinel wants: identifiers such as `{{Account_Name}}` in the query,
+the same identifiers in `required_input_fields_sets`, and `TimeGenerated` in the result.
 
 Run it with `just e2e complete`, which applies the stack then always destroys it.
 

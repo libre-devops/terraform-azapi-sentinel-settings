@@ -1,39 +1,43 @@
 locals {
-  # The entity fields each activity actually substitutes, taken from both the query and the timeline
-  # content, against the fields the entity is required to carry for the activity to run at all.
-  entity_query_substitutions = {
+  # The identifiers of its own entity that each activity uses in its query, such as Account_Name in
+  # '{{Account_Name}}'.
+  entity_query_identifiers = {
     for key, query in var.entity_queries :
-    key => distinct(flatten([
-      regexall("\\{\\{Entity\\.([A-Za-z0-9_]+)\\}\\}", query.query),
-      regexall("\\{\\{Entity\\.([A-Za-z0-9_]+)\\}\\}", query.content),
-    ]))
+    key => distinct(flatten(regexall("\\{\\{\\s*(${query.input_entity_type}_[A-Za-z0-9]+)\\s*\\}\\}", query.query)))
   }
 
-  # A field counts as guaranteed only when EVERY alternative field set contains it. The sets are
-  # alternatives, so the activity runs as soon as an entity satisfies any one of them; a field named
-  # in only some of them is absent whenever the entity matched through one of the others.
-  entity_query_unguaranteed_fields = {
-    for key, substitutions in local.entity_query_substitutions :
-    key => toset([
-      for field in substitutions : field
-      if !alltrue([
-        for field_set in var.entity_queries[key].required_input_fields_sets : contains(field_set, field)
-      ])
-    ])
+  # Only for users and hosts, because those are the entities Microsoft documents identifiers for.
+  entity_queries_without_identifier = sort([
+    for key, query in var.entity_queries : key
+    if contains(["Account", "Host"], query.input_entity_type) && length(local.entity_query_identifiers[key]) == 0
+  ])
+
+  # Identifiers a query uses that none of its required sets asks for.
+  entity_query_unrequired_identifiers = {
+    for key, identifiers in local.entity_query_identifiers :
+    key => sort(setsubtract(identifiers, flatten(var.entity_queries[key].required_input_fields_sets)))
   }
 }
 
-# check blocks run after plan and apply and warn without blocking. Both of these describe a
-# configuration that deploys cleanly and then quietly does nothing useful, which is the failure mode
+# check blocks run after plan and apply and warn without blocking. Each of these describes a
+# configuration that can deploy cleanly and then quietly do nothing useful, which is the failure
 # that costs the most time to find on an entity page.
 
-# An activity that substitutes a field which is not in every required field set will render that
-# substitution empty whenever the entity matched through a set that lacks it. The query still runs
-# and the timeline row still appears, just wrong, which is worse than not appearing at all.
-check "entity_query_substitutions_are_guaranteed" {
+# Sentinel needs at least one identifier in the query, because that is what ties a row to the user or
+# host whose page is open.
+check "entity_queries_name_their_entity" {
   assert {
-    condition     = alltrue([for key, missing in local.entity_query_unguaranteed_fields : length(missing) == 0])
-    error_message = "These entity queries substitute fields that are not guaranteed by EVERY required input field set, so the substitution renders empty when the entity matched through a set that omits them (advisory): ${join("; ", [for key, missing in local.entity_query_unguaranteed_fields : "${key} -> ${join(", ", sort(tolist(missing)))}" if length(missing) > 0])}"
+    condition     = length(local.entity_queries_without_identifier) == 0
+    error_message = "These activities name no identifier of the user or host in their query, and Microsoft Sentinel needs at least one: ${join(", ", local.entity_queries_without_identifier)}. Write it like {{Account_Name}} or {{Host_HostName}}."
+  }
+}
+
+# The required sets decide which entities an activity runs for. An identifier that none of them asks
+# for can be missing on any of those entities, and the query then compares with nothing.
+check "entity_query_identifiers_are_required" {
+  assert {
+    condition     = alltrue([for identifiers in local.entity_query_unrequired_identifiers : length(identifiers) == 0])
+    error_message = "These activities use identifiers that none of their required_input_fields_sets asks for, so they also run for entities that do not have them: ${join("; ", [for key, identifiers in local.entity_query_unrequired_identifiers : "${key} (${join(", ", identifiers)})" if length(identifiers) > 0])}. Add each identifier to the set it belongs to."
   }
 }
 

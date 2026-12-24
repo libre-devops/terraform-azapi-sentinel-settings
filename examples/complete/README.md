@@ -25,8 +25,8 @@ that is nil; on a real one it is a cost decision as well as a detection one.
 investigating a support case. It is enabled here to exercise the input. In a regulated estate it
 should be a deliberate, recorded decision rather than a default copied out of an example.
 
-Note the single `required_input_fields_sets` entry on the failed sign-ins activity, and the comment
-explaining why a tempting second alternative would be a latent bug.
+The two activities show the shape Sentinel wants: identifiers such as `{{Account_Name}}` in the query,
+the same identifiers in `required_input_fields_sets`, and `TimeGenerated` in the result.
 
 Run it with `just e2e complete`, which applies the stack then always destroys it.
 
@@ -102,49 +102,43 @@ module "sentinel_settings" {
   anomalies_enabled = true
   eyes_on_enabled   = true
 
-  # Custom activities on the entity page timeline. Every field these substitute appears in a
-  # required input field set, which is what stops the activity rendering an empty substitution when
-  # an entity happens to lack the field.
+  # Two activities for the timeline of an entity page, one for users and one for hosts. A query names its
+  # entity by identifiers such as {{Account_Name}}, and TimeGenerated has to be in the result.
   entity_queries = {
     failed-sign-ins = {
-      title             = "Failed sign-ins in the last 24 hours"
-      content           = "{{Count}} failed sign-ins, most recent result {{ResultType}}"
+      title             = "Failed sign-ins"
+      content           = "{{Count}} failed sign-ins from {{IPAddress}}: {{ResultDescription}}"
       input_entity_type = "Account"
       description       = "Failed sign-ins for this account, so a password spray or a stuck service credential is visible on the timeline without leaving the entity page."
 
       query = <<-KQL
         SigninLogs
-        | where TimeGenerated > ago(24h)
-        | where UserPrincipalName =~ '{{Entity.Name}}'
-        | where ResultType != 0
-        | summarize Count = count(), ResultType = arg_max(TimeGenerated, ResultType) by UserPrincipalName
+        | where UserPrincipalName =~ '{{Account_Name}}@{{Account_UPNSuffix}}'
+        | where ResultType != "0"
+        | project TimeGenerated, UserPrincipalName, IPAddress, AppDisplayName, ResultType, ResultDescription
       KQL
 
-      # One set, not two. It is tempting to add ["AadUserId"] as an alternative so the activity also
-      # runs for an account resolved only by object id, but the query substitutes {{Entity.Name}},
-      # and an account that matched through the AadUserId set need not carry Name. The activity
-      # would run and quietly compare against an empty string. The module's check block flags
-      # exactly this.
+      # Both, because the query puts the sign-in name together from the two. An account that Sentinel only
+      # knows by its object id has neither, and the activity does not run for it.
       required_input_fields_sets = [
-        ["Name"],
+        ["Account_Name", "Account_UPNSuffix"],
       ]
     }
 
     process-creation = {
-      title             = "Process creation in the last hour"
-      content           = "{{Count}} processes created on {{Entity.HostName}}"
+      title             = "Process creation"
+      content           = "{{Count}} starts of {{FileName}} by {{AccountName}}"
       input_entity_type = "Host"
-      description       = "Recent process creation on this host, so an analyst can judge whether an alert sits in a burst of activity or on a quiet machine."
+      description       = "Process creation on this host, so an analyst can judge whether an alert sits in a burst of activity or on a quiet machine."
 
       query = <<-KQL
         DeviceProcessEvents
-        | where TimeGenerated > ago(1h)
-        | where DeviceName =~ '{{Entity.HostName}}'
-        | summarize Count = count() by DeviceName
+        | where DeviceName =~ '{{Host_HostName}}.{{Host_DnsDomain}}'
+        | project TimeGenerated, DeviceName, FileName, AccountName
       KQL
 
       required_input_fields_sets = [
-        ["HostName"],
+        ["Host_HostName", "Host_DnsDomain"],
       ]
     }
   }
@@ -154,7 +148,7 @@ module "sentinel_settings" {
 ## Requirements
 
 | Name | Version |
-|------|---------|
+| ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.9.0, < 2.0.0 |
 | <a name="requirement_azapi"></a> [azapi](#requirement\_azapi) | >= 2.0.0, < 3.0.0 |
 | <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 4.0.0, < 5.0.0 |
@@ -166,7 +160,7 @@ No providers.
 ## Modules
 
 | Name | Source | Version |
-|------|--------|---------|
+| ---- | ------ | ------- |
 | <a name="module_law"></a> [law](#module\_law) | libre-devops/log-analytics-workspace/azurerm | ~> 4.0 |
 | <a name="module_rg"></a> [rg](#module\_rg) | libre-devops/rg/azurerm | ~> 4.0 |
 | <a name="module_sentinel_settings"></a> [sentinel\_settings](#module\_sentinel\_settings) | ../../ | n/a |
@@ -179,7 +173,7 @@ No resources.
 ## Inputs
 
 | Name | Description | Type | Default | Required |
-|------|-------------|------|---------|:--------:|
+| ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_deployed_branch"></a> [deployed\_branch](#input\_deployed\_branch) | Git branch the deployment came from. Auto-filled in CI from TF\_VAR\_deployed\_branch. | `string` | `""` | no |
 | <a name="input_deployed_repo"></a> [deployed\_repo](#input\_deployed\_repo) | Repository URL the deployment came from. Auto-filled in CI from TF\_VAR\_deployed\_repo. | `string` | `""` | no |
 | <a name="input_loc"></a> [loc](#input\_loc) | Outfix: short Azure region code used in resource names (for example uks). | `string` | `"uks"` | no |
@@ -189,7 +183,7 @@ No resources.
 ## Outputs
 
 | Name | Description |
-|------|-------------|
+| ---- | ----------- |
 | <a name="output_anomalies_id"></a> [anomalies\_id](#output\_anomalies\_id) | Resource id of the Anomalies setting. |
 | <a name="output_enabled_settings"></a> [enabled\_settings](#output\_enabled\_settings) | The settings kinds enabled by this example, sorted. The line worth reviewing in a pull request, because each is a workspace-wide behaviour change. |
 | <a name="output_entity_analytics_id"></a> [entity\_analytics\_id](#output\_entity\_analytics\_id) | Resource id of the entity analytics setting. |
