@@ -103,6 +103,23 @@ onboarding and answers `400 not-onboarded`.
 - [`examples/complete`](./examples/complete) - every setting kind plus two custom entity activities,
   applying and destroying in one run.
 
+## Terraform policy
+
+[`policies`](./policies) holds [Terraform policies](https://developer.hashicorp.com/terraform/policy) for
+the resources this module manages. In an HCP Terraform or Terraform Enterprise policy set they check
+every plan, whichever module or resource block a resource comes from.
+
+| Policy | Resource | What it asks for |
+|--------|----------|------------------|
+| `sentinel_eyes_on_left_out` | `azapi_resource` | Leave the EyesOn setting out (`eyes_on_enabled` = false in the Libre DevOps module), so that Terraform does not give Microsoft engineers access to the workspace's data. Ignore this if your organisation has agreed to that access. |
+
+They warn and never stop a run, and the module works the same without them. To use them, copy the
+folder at a release tag into the repository behind your policy set, and raise `enforcement_level` on
+the ones that should stop a run. They need Terraform 1.17 or later. `just policy` checks them with
+[`tfpolicy`](https://developer.hashicorp.com/terraform/policy/install), and the
+[Terraform policy standards](https://libredevops.org/docs/documents/terraform-policy-standards) say how
+they are written.
+
 ## Developing
 
 Local work needs **PowerShell 7+** and **[`just`](https://github.com/casey/just)**, because the recipes
@@ -112,10 +129,10 @@ just with `brew install just`, or `uv tool add rust-just` then `uv run just <rec
 
 Run `just` to list recipes: `just update-ldo-pwsh` (install or force-update LibreDevOpsHelpers from
 PSGallery), `just validate`, `just scan` (Trivy only), `just pwsh-analyze` (PSScriptAnalyzer only),
-`just plan`, `just apply`, `just destroy`, `just e2e`, `just test`, and `just docs` (the
-plan/apply/destroy recipes mirror the action, including the storage firewall dance; `just e2e`
-applies an example then always destroys it, defaulting to `minimal`, so nothing is left running).
-Releasing is also `just`:
+`just plan`, `just apply`, `just destroy`, `just e2e`, `just test`, `just policy` (the Terraform
+policies and their tests; needs tfpolicy), and `just docs` (the plan/apply/destroy recipes mirror
+the action, including the storage firewall dance; `just e2e` applies an example then always
+destroys it, defaulting to `minimal`, so nothing is left running). Releasing is also `just`:
 `just increment-release [patch|minor|major]` bumps, tags, and publishes a GitHub release, and the
 Terraform Registry picks up the tag.
 
@@ -149,14 +166,14 @@ The Requirements, Providers, Inputs, Outputs, and Resources below are generated 
 ## Requirements
 
 | Name | Version |
-|------|---------|
+| ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.9.0, < 2.0.0 |
 | <a name="requirement_azapi"></a> [azapi](#requirement\_azapi) | >= 2.0.0, < 3.0.0 |
 
 ## Providers
 
 | Name | Version |
-|------|---------|
+| ---- | ------- |
 | <a name="provider_azapi"></a> [azapi](#provider\_azapi) | >= 2.0.0, < 3.0.0 |
 
 ## Modules
@@ -166,7 +183,7 @@ No modules.
 ## Resources
 
 | Name | Type |
-|------|------|
+| ---- | ---- |
 | [azapi_resource.anomalies](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) | resource |
 | [azapi_resource.entity_analytics](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) | resource |
 | [azapi_resource.entity_queries](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) | resource |
@@ -176,7 +193,7 @@ No modules.
 ## Inputs
 
 | Name | Description | Type | Default | Required |
-|------|-------------|------|---------|:--------:|
+| ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_anomalies_enabled"></a> [anomalies\_enabled](#input\_anomalies\_enabled) | Whether the Anomalies setting is enabled. This is the workspace level switch for Sentinel's<br/>built-in anomaly detection; the individual anomaly rules and their observation tuning belong to<br/>the sentinel-alert-rule module, not here.<br/><br/>The setting carries no writable properties: it exists or it does not. See the note above about<br/>false not disabling something this module never enabled. | `bool` | `false` | no |
 | <a name="input_api_version"></a> [api\_version](#input\_api\_version) | API version for Microsoft.SecurityInsights/settings and entityQueries.<br/><br/>Both are PREVIEW ONLY. They are absent from every stable version to date, including 2025-09-01,<br/>so there is no stable version to pin instead and a preview version is not a shortcut here.<br/>Variablised so consumers are never pinned to this module's release cadence. | `string` | `"2025-10-01-preview"` | no |
 | <a name="input_entity_analytics"></a> [entity\_analytics](#input\_entity\_analytics) | Entity analytics, or null to leave it unmanaged. entity\_providers are the identity directories<br/>synced into the IdentityInfo table, which is what gives an entity page its context.<br/><br/>AzureActiveDirectory syncs Entra ID. ActiveDirectory syncs on-premises AD, and needs Defender<br/>for Identity connected; naming it without that connection yields an empty sync rather than an<br/>error.<br/><br/>This is the setting UEBA depends on for identity enrichment, so enabling ueba without it is<br/>usually a half-configuration. | <pre>object({<br/>    entity_providers = list(string)<br/>  })</pre> | `null` | no |
@@ -192,7 +209,7 @@ No modules.
 ## Outputs
 
 | Name | Description |
-|------|-------------|
+| ---- | ----------- |
 | <a name="output_anomalies_id"></a> [anomalies\_id](#output\_anomalies\_id) | Resource id of the Anomalies setting, or null when it is not enabled by this module. |
 | <a name="output_enabled_settings"></a> [enabled\_settings](#output\_enabled\_settings) | The settings kinds this module currently has enabled, sorted. This is the line worth reviewing in a pull request, because each of these is a workspace-wide behaviour change. |
 | <a name="output_entity_analytics_id"></a> [entity\_analytics\_id](#output\_entity\_analytics\_id) | Resource id of the entity analytics setting, or null when unmanaged. |
