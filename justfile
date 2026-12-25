@@ -2,7 +2,7 @@
 #
 # Install just with either:
 #   brew install just
-#   uv tool add rust-just     # then call recipes as: uv run just <recipe>
+#   uv tool install rust-just
 #
 # The recipes wrap the LibreDevOpsHelpers engine functions in PowerShell so local development
 # mirrors the libre-devops/terraform-azure action. plan/apply/destroy use the remote azurerm
@@ -29,10 +29,9 @@ default:
 update-ldo-pwsh:
     if (Get-Module -ListAvailable LibreDevOpsHelpers) { Update-Module LibreDevOpsHelpers -Force; Write-Host 'Updated LibreDevOpsHelpers to the latest from PSGallery.' } else { Install-Module LibreDevOpsHelpers -Scope CurrentUser -Force -AllowClobber; Write-Host 'Installed LibreDevOpsHelpers from PSGallery.' }
 
-# Format every Terraform and Terraform policy file in place.
+# Format every Terraform file in place.
 fmt:
     terraform fmt -recursive
-    if (Get-Command Format-LdoTfPolicy -ErrorAction SilentlyContinue) { Format-LdoTfPolicy -PolicyPath policies -TestPath tests } else { Write-Warning 'The policies are not formatted: that needs LibreDevOpsHelpers 3.8.0 (just update-ldo-pwsh).' }
 
 # Offline quality gates for the module and its examples: format check, validate, tflint, trivy.
 # (Conftest naming checks need a plan, so they run in plan/apply/e2e, not here.)
@@ -88,16 +87,14 @@ test:
     terraform init -backend=false -input=false | Out-Null
     terraform test
 
-# Check the Terraform policies and their tests: format, standard, provider schemas, and proof.
-policy:
-    #!/usr/bin/env pwsh
-    # Needs LibreDevOpsHelpers 3.8.0 or later (just update-ldo-pwsh) and tfpolicy
-    # (brew install hashicorp/tap/tfpolicy).
-    Set-StrictMode -Version Latest
-    $ErrorActionPreference = 'Stop'
-    Import-Module LibreDevOpsHelpers -Force
-    Set-LdoLogFormat -Format Text
-    Invoke-LdoTfPolicyCheck -PolicyPath policies -TestPath tests
+# Check the module sets every argument and block of the provider resources it manages, against the
+# provider schema Terraform installs. Deliberate gaps go in .schema-coverage.yaml with a reason.
+# Needs uv (https://docs.astral.sh/uv/).
+schema-coverage:
+    terraform init -backend=false -input=false | Out-Null
+    New-Item -ItemType Directory -Force .ldo | Out-Null
+    terraform providers schema -json > .ldo/schema.json
+    uv run --quiet --no-project --with python-hcl2==8.2.0 --with pyyaml==6.0.3 python -I schema_coverage.py .ldo/schema.json .
 
 # Sort variables/outputs, format, and regenerate the README from HEADER.md.
 docs:

@@ -14,19 +14,17 @@
 
 # Complete example
 
-Every setting kind plus two custom entity activities, with the Sentinel-onboarded workspace they
-hang off, so the whole thing applies and destroys in one run.
+A new Log Analytics workspace with Sentinel, entity analytics, UEBA, EyesOn turned off, and three activities.
+Anomalies is left alone, so it stays as Sentinel sets it. The environment comes from the Terraform workspace
+(`terraform.workspace`), not a variable.
 
-**Cost:** UEBA writes to the `BehaviorAnalytics` and `IdentityInfo` tables, so enabling it changes
-ingestion volume on a workspace that has data flowing. On the empty workspace this example creates
-that is nil; on a real one it is a cost decision as well as a detection one.
-
-**Governance:** `eyes_on_enabled` permits Microsoft engineers to access workspace data when
-investigating a support case. It is enabled here to exercise the input. In a regulated estate it
-should be a deliberate, recorded decision rather than a default copied out of an example.
-
-The two activities show the shape Sentinel wants: identifiers such as `{{Account_Name}}` in the query,
-the same identifiers in `required_input_fields_sets`, and `TimeGenerated` in the result.
+- **Permissions:** the identity that applies it needs Security Administrator in Microsoft Entra ID, or
+  equivalent permissions. Owner of the subscription is not enough.
+- **Cost:** Sentinel writes the whole directory to the `IdentityInfo` table, and UEBA writes to tables of its
+  own. All of them are billed.
+- **Activities:** once a workspace has one custom activity, its entity pages show only custom activities. The
+  last one here is one of Microsoft's, created from its template to keep it. The one for hosts reads
+  `DeviceProcessEvents`, which stays empty without the Microsoft Defender XDR connector.
 
 Run it with `just e2e complete`, which applies the stack then always destroys it.
 
@@ -36,21 +34,11 @@ Run it with `just e2e complete`, which applies the stack then always destroys it
 ## Example configuration
 
 ```hcl
-# Complete call: every setting kind, plus two custom entity activities. It composes the whole
-# supporting stack so it is genuinely runnable: a Sentinel-onboarded workspace, then the settings.
-# Applied then destroyed in one CI run.
-#
-# COST: UEBA writes to the BehaviorAnalytics and IdentityInfo tables, so enabling it changes
-# ingestion volume on a workspace that has data flowing. On the empty workspace this example
-# creates, that is nil; on a real one it is a cost decision, not only a detection one.
-#
-# GOVERNANCE: eyes_on_enabled permits Microsoft engineers to access workspace data when
-# investigating a support case. It is enabled here to exercise the input. In a regulated estate it
-# should be a deliberate, recorded decision rather than a default copied out of an example.
+# Entity analytics, UEBA, EyesOn turned off, and three activities for the entity pages. Anomalies is left alone.
 locals {
   location = lookup(var.regions, var.loc, "uksouth")
-  rg_name  = "rg-${var.short}-${var.loc}-${terraform.workspace}-001"
-  law_name = "log-${var.short}-${var.loc}-${terraform.workspace}-001"
+  rg_name  = "rg-${var.short}-${var.loc}-${terraform.workspace}-002"
+  law_name = "log-${var.short}-${var.loc}-${terraform.workspace}-002"
 }
 
 module "tags" {
@@ -58,88 +46,102 @@ module "tags" {
   version = "~> 4.0"
 
   cost_centre     = "1888/67"
-  owner           = "craig@craigthacker.dev"
+  owner           = "platform@example.com"
   deployed_branch = var.deployed_branch
   deployed_repo   = var.deployed_repo
+  additional_tags = { Application = "terraform-azapi-sentinel-settings" }
 }
 
 module "rg" {
   source  = "libre-devops/rg/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_groups = [{ name = local.rg_name, location = local.location, tags = module.tags.tags }]
 }
 
-module "law" {
+module "log_analytics" {
   source  = "libre-devops/log-analytics-workspace/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_group_id = module.rg.ids[local.rg_name]
   location          = local.location
   tags              = module.tags.tags
 
-  log_analytics_workspaces = {
-    (local.law_name) = {
-      onboard_to_sentinel = true
-    }
-  }
+  log_analytics_workspaces = { (local.law_name) = {} }
+}
+
+module "sentinel" {
+  source  = "libre-devops/sentinel/azurerm"
+  version = "~> 5.0"
+
+  workspace_id = module.log_analytics.workspace_ids[local.law_name]
 }
 
 module "sentinel_settings" {
   source = "../../"
 
-  workspace_id           = module.law.workspace_ids[local.law_name]
-  sentinel_onboarding_id = module.law.sentinel_onboarding_ids[local.law_name]
+  workspace_id           = module.log_analytics.workspace_ids[local.law_name]
+  sentinel_onboarding_id = module.sentinel.onboarding_id
 
   entity_analytics = {
     entity_providers = ["AzureActiveDirectory"]
   }
 
   ueba = {
-    data_sources = ["SigninLogs", "AuditLogs", "AzureActivity", "SecurityEvent"]
+    data_sources = ["AuditLogs", "AzureActivity", "SecurityEvent", "SigninLogs"]
   }
 
-  anomalies_enabled = true
-  eyes_on_enabled   = true
+  eyes_on_enabled = false
 
-  # Two activities for the timeline of an entity page, one for users and one for hosts. A query names its
-  # entity by identifiers such as {{Account_Name}}, and TimeGenerated has to be in the result.
+  # The second reads a table that the Microsoft Defender XDR connector fills. The last one is one of Microsoft's,
+  # kept by creating it here.
   entity_queries = {
     failed-sign-ins = {
       title             = "Failed sign-ins"
       content           = "{{Count}} failed sign-ins from {{IPAddress}}: {{ResultDescription}}"
+      description       = "Interactive sign-ins of this user that failed."
       input_entity_type = "Account"
-      description       = "Failed sign-ins for this account, so a password spray or a stuck service credential is visible on the timeline without leaving the entity page."
 
       query = <<-KQL
         SigninLogs
-        | where UserPrincipalName =~ '{{Account_Name}}@{{Account_UPNSuffix}}'
+        | where UserId =~ '{{Account_AadUserId}}'
         | where ResultType != "0"
-        | project TimeGenerated, UserPrincipalName, IPAddress, AppDisplayName, ResultType, ResultDescription
+        | project TimeGenerated, IPAddress, ResultDescription
       KQL
 
-      # Both, because the query puts the sign-in name together from the two. An account that Sentinel only
-      # knows by its object id has neither, and the activity does not run for it.
-      required_input_fields_sets = [
-        ["Account_Name", "Account_UPNSuffix"],
-      ]
+      required_input_fields_sets = [["Account_AadUserId"]]
     }
 
     process-creation = {
       title             = "Process creation"
       content           = "{{Count}} starts of {{FileName}} by {{AccountName}}"
+      description       = "Processes started on this host."
       input_entity_type = "Host"
-      description       = "Process creation on this host, so an analyst can judge whether an alert sits in a burst of activity or on a quiet machine."
+      entities_filter   = { Host_OsFamily = ["Windows"] }
 
       query = <<-KQL
         DeviceProcessEvents
         | where DeviceName =~ '{{Host_HostName}}.{{Host_DnsDomain}}'
-        | project TimeGenerated, DeviceName, FileName, AccountName
+        | project TimeGenerated, FileName, AccountName
       KQL
 
-      required_input_fields_sets = [
-        ["Host_HostName", "Host_DnsDomain"],
-      ]
+      required_input_fields_sets = [["Host_HostName", "Host_DnsDomain"]]
+    }
+
+    storage-keys-listed = {
+      title             = "Storage account keys list (Preview)"
+      content           = "The account {{Caller}} retrieved the keys of the storage account {{_ResourceId}} {{Count}} time(s)"
+      input_entity_type = "AzureResource"
+      template_name     = "a8b50062-f80e-4331-a247-de0e10d7b83f"
+
+      query = <<-KQL
+        AzureActivity
+        | where OperationNameValue =~ "Microsoft.Storage/storageAccounts/listKeys/action"
+        | where _ResourceId =~ '{{AzureResource_ResourceId}}'
+        | project TimeGenerated, Caller, _ResourceId
+      KQL
+
+      required_input_fields_sets = [["AzureResource_ResourceId"]]
     }
   }
 }
@@ -149,9 +151,9 @@ module "sentinel_settings" {
 
 | Name | Version |
 | ---- | ------- |
-| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.9.0, < 2.0.0 |
-| <a name="requirement_azapi"></a> [azapi](#requirement\_azapi) | >= 2.0.0, < 3.0.0 |
-| <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 4.0.0, < 5.0.0 |
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.17.0, < 2.0.0 |
+| <a name="requirement_azapi"></a> [azapi](#requirement\_azapi) | >= 2.12.0, < 3.0.0 |
+| <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 5.0.0, < 6.0.0 |
 
 ## Providers
 
@@ -161,8 +163,9 @@ No providers.
 
 | Name | Source | Version |
 | ---- | ------ | ------- |
-| <a name="module_law"></a> [law](#module\_law) | libre-devops/log-analytics-workspace/azurerm | ~> 4.0 |
-| <a name="module_rg"></a> [rg](#module\_rg) | libre-devops/rg/azurerm | ~> 4.0 |
+| <a name="module_log_analytics"></a> [log\_analytics](#module\_log\_analytics) | libre-devops/log-analytics-workspace/azurerm | ~> 5.0 |
+| <a name="module_rg"></a> [rg](#module\_rg) | libre-devops/rg/azurerm | ~> 5.0 |
+| <a name="module_sentinel"></a> [sentinel](#module\_sentinel) | libre-devops/sentinel/azurerm | ~> 5.0 |
 | <a name="module_sentinel_settings"></a> [sentinel\_settings](#module\_sentinel\_settings) | ../../ | n/a |
 | <a name="module_tags"></a> [tags](#module\_tags) | libre-devops/tags/azurerm | ~> 4.0 |
 
@@ -184,13 +187,12 @@ No resources.
 
 | Name | Description |
 | ---- | ----------- |
-| <a name="output_anomalies_id"></a> [anomalies\_id](#output\_anomalies\_id) | Resource id of the Anomalies setting. |
-| <a name="output_enabled_settings"></a> [enabled\_settings](#output\_enabled\_settings) | The settings kinds enabled by this example, sorted. The line worth reviewing in a pull request, because each is a workspace-wide behaviour change. |
+| <a name="output_disabled_settings"></a> [disabled\_settings](#output\_disabled\_settings) | The settings this example turns off. |
+| <a name="output_enabled_settings"></a> [enabled\_settings](#output\_enabled\_settings) | The settings this example turns on. |
 | <a name="output_entity_analytics_id"></a> [entity\_analytics\_id](#output\_entity\_analytics\_id) | Resource id of the entity analytics setting. |
-| <a name="output_entity_analytics_providers"></a> [entity\_analytics\_providers](#output\_entity\_analytics\_providers) | The identity providers synced into IdentityInfo. |
-| <a name="output_entity_query_ids"></a> [entity\_query\_ids](#output\_entity\_query\_ids) | Map of the caller's handle to the entity query resource id. |
-| <a name="output_entity_query_names"></a> [entity\_query\_names](#output\_entity\_query\_names) | Map of the caller's handle to the deployed GUID name, needed to import or cross-reference an activity. |
-| <a name="output_eyes_on_id"></a> [eyes\_on\_id](#output\_eyes\_on\_id) | Resource id of the EyesOn setting. |
-| <a name="output_ueba_data_sources"></a> [ueba\_data\_sources](#output\_ueba\_data\_sources) | The data sources UEBA enriches. |
+| <a name="output_entity_analytics_providers"></a> [entity\_analytics\_providers](#output\_entity\_analytics\_providers) | The directories entity analytics syncs users from. |
+| <a name="output_entity_query_ids"></a> [entity\_query\_ids](#output\_entity\_query\_ids) | Map of activity key to resource id. |
+| <a name="output_entity_query_names"></a> [entity\_query\_names](#output\_entity\_query\_names) | Map of activity key to its name in Sentinel, a GUID. |
+| <a name="output_ueba_data_sources"></a> [ueba\_data\_sources](#output\_ueba\_data\_sources) | The tables UEBA reads. |
 | <a name="output_ueba_id"></a> [ueba\_id](#output\_ueba\_id) | Resource id of the UEBA setting. |
 <!-- END_TF_DOCS -->

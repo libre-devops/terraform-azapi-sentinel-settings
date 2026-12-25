@@ -1,0 +1,154 @@
+# Provider arguments and blocks this module deliberately does not expose.
+#
+# `just schema-coverage` (and CI) compares every resource in the module with the provider schema and
+# fails on any argument or block the module does not set, any deprecated or removed one it still
+# sets, and a missing timeouts block. A gap left on purpose is listed here with the reason, so the
+# decision is reviewed in the pull request. path is the resource type, then the argument or block,
+# with nested blocks separated by dots. An entry that no longer matches a gap fails the check too.
+
+exclusions:
+  - path: azapi_resource.create_headers
+    reason: >-
+      The API documents no headers for settings and activities.
+  - path: azapi_resource.create_query_parameters
+    reason: >-
+      The API takes only the api-version, which azapi reads from type.
+  - path: azapi_resource.read_headers
+    reason: >-
+      The API documents no headers for settings and activities.
+  - path: azapi_resource.read_query_parameters
+    reason: >-
+      The API takes only the api-version, which azapi reads from type.
+  - path: azapi_resource.update_headers
+    reason: >-
+      The API documents no headers for settings and activities.
+  - path: azapi_resource.update_query_parameters
+    reason: >-
+      The API takes only the api-version, which azapi reads from type.
+  - path: azapi_resource.delete_headers
+    reason: >-
+      The API documents no headers for settings and activities.
+  - path: azapi_resource.delete_query_parameters
+    reason: >-
+      The API takes only the api-version, which azapi reads from type.
+  - path: azapi_resource.identity
+    reason: >-
+      Settings and activities have no managed identity.
+  - path: azapi_resource.location
+    reason: >-
+      Settings and activities have no location.
+  - path: azapi_resource.tags
+    reason: >-
+      Settings and activities have no tags.
+  - path: azapi_resource.ignore_body_changes
+    reason: >-
+      Settings and activities ignore their whole body through lifecycle, because azapi_update_resource
+      changes them.
+  - path: azapi_resource.ignore_casing
+    reason: >-
+      Left at azapi's default (false), so a value in other capitals shows as a change.
+  - path: azapi_resource.ignore_missing_property
+    reason: >-
+      Left at azapi's default (true), so a property the API does not return is not a change.
+  - path: azapi_resource.ignore_null_property
+    reason: >-
+      Left at azapi's default (false), so that Sentinel gets every attribute of an activity.
+  - path: azapi_resource.ignore_other_items_in_list
+    reason: >-
+      Every list is the whole list, so an item added elsewhere has to show as a change.
+  - path: azapi_resource.list_unique_id_property
+    reason: >-
+      The lists hold no objects.
+  - path: azapi_resource.locks
+    reason: >-
+      depends_on keeps the two writes of a setting or an activity apart.
+  - path: azapi_resource.replace_triggers_external_values
+    reason: >-
+      Only the filters of an activity need it. azapi_update_resource makes every other change in place.
+  - path: azapi_resource.replace_triggers_refs
+    reason: >-
+      The activities use replace_triggers_external_values, which also works while the body is ignored.
+  - path: azapi_resource.response_export_values
+    reason: >-
+      The outputs need only the id.
+  - path: azapi_resource.sensitive_body
+    reason: >-
+      Nothing in a body is secret.
+  - path: azapi_resource.sensitive_body_version
+    reason: >-
+      Goes with sensitive_body, which is not used.
+  - path: azapi_update_resource.ignore_casing
+    reason: >-
+      Left at azapi's default (false), so a value in other capitals shows as a change.
+  - path: azapi_update_resource.ignore_missing_property
+    reason: >-
+      Left at azapi's default (true), so a property the API does not return is not a change.
+  - path: azapi_update_resource.ignore_other_items_in_list
+    reason: >-
+      Each list is the whole list, so an item added elsewhere has to show as a change.
+  - path: azapi_update_resource.list_unique_id_property
+    reason: >-
+      The lists hold no objects.
+  - path: azapi_update_resource.locks
+    reason: >-
+      depends_on keeps the two writes of a setting or an activity apart.
+  - path: azapi_update_resource.read_headers
+    reason: >-
+      The API documents no headers for settings and activities.
+  - path: azapi_update_resource.read_override
+    reason: >-
+      Settings and activities are read with a plain GET.
+  - path: azapi_update_resource.read_query_parameters
+    reason: >-
+      The API takes only the api-version, which azapi reads from type.
+  - path: azapi_update_resource.replace_triggers_external_values
+    reason: >-
+      Every change works in place. The one that does not, other filters, replaces azapi_resource.
+  - path: azapi_update_resource.resource_id
+    reason: >-
+      parent_id and name say the same.
+  - path: azapi_update_resource.response_export_values
+    reason: >-
+      The outputs need only the id.
+  - path: azapi_update_resource.sensitive_body
+    reason: >-
+      Nothing in a body is secret.
+  - path: azapi_update_resource.sensitive_body_version
+    reason: >-
+      Goes with sensitive_body, which is not used.
+  - path: azapi_update_resource.update_headers
+    reason: >-
+      The API documents no headers for settings and activities. The etag goes in the body.
+  - path: azapi_update_resource.update_query_parameters
+    reason: >-
+      The API takes only the api-version, which azapi reads from type.
+  - path: azapi_resource_action.action
+    reason: >-
+      The PUT and the DELETE go to the setting itself.
+  - path: azapi_resource_action.headers
+    reason: >-
+      The API documents no headers for settings.
+  - path: azapi_resource_action.ignore_not_found
+    reason: >-
+      The API answers 204 to deleting a setting that is not there, so a 404 is a wrong workspace_id.
+  - path: azapi_resource_action.locks
+    reason: >-
+      Each switch is a setting of its own.
+  - path: azapi_resource_action.query_parameters
+    reason: >-
+      The API takes only the api-version, which azapi reads from type.
+  - path: azapi_resource_action.response_export_values
+    reason: >-
+      The check reads the setting itself instead.
+  - path: azapi_resource_action.sensitive_body
+    reason: >-
+      Nothing in a body is secret.
+  - path: azapi_resource_action.sensitive_body_version
+    reason: >-
+      Goes with sensitive_body, which is not used.
+  - path: azapi_resource_action.sensitive_response_export_values
+    reason: >-
+      Nothing in a response is secret.
+  - path: azapi_resource_action.when
+    reason: >-
+      Left at azapi's default (apply), because destroying does not change a switch.

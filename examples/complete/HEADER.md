@@ -14,19 +14,17 @@
 
 # Complete example
 
-Every setting kind plus two custom entity activities, with the Sentinel-onboarded workspace they
-hang off, so the whole thing applies and destroys in one run.
+A new Log Analytics workspace with Sentinel, entity analytics, UEBA, EyesOn turned off, and three activities.
+Anomalies is left alone, so it stays as Sentinel sets it. The environment comes from the Terraform workspace
+(`terraform.workspace`), not a variable.
 
-**Cost:** UEBA writes to the `BehaviorAnalytics` and `IdentityInfo` tables, so enabling it changes
-ingestion volume on a workspace that has data flowing. On the empty workspace this example creates
-that is nil; on a real one it is a cost decision as well as a detection one.
-
-**Governance:** `eyes_on_enabled` permits Microsoft engineers to access workspace data when
-investigating a support case. It is enabled here to exercise the input. In a regulated estate it
-should be a deliberate, recorded decision rather than a default copied out of an example.
-
-The two activities show the shape Sentinel wants: identifiers such as `{{Account_Name}}` in the query,
-the same identifiers in `required_input_fields_sets`, and `TimeGenerated` in the result.
+- **Permissions:** the identity that applies it needs Security Administrator in Microsoft Entra ID, or
+  equivalent permissions. Owner of the subscription is not enough.
+- **Cost:** Sentinel writes the whole directory to the `IdentityInfo` table, and UEBA writes to tables of its
+  own. All of them are billed.
+- **Activities:** once a workspace has one custom activity, its entity pages show only custom activities. The
+  last one here is one of Microsoft's, created from its template to keep it. The one for hosts reads
+  `DeviceProcessEvents`, which stays empty without the Microsoft Defender XDR connector.
 
 Run it with `just e2e complete`, which applies the stack then always destroys it.
 

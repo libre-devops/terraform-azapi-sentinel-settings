@@ -14,10 +14,12 @@
 
 # Minimal example
 
-A Sentinel-onboarded workspace and entity analytics syncing Entra ID, and nothing else. Every
-setting in this module is opt in, so the smallest valid call is any one of them; entity analytics is
-chosen because it is the cheapest of the four to turn on and off, and it is the setting the others
-build on.
+A new Log Analytics workspace with Sentinel, and entity analytics for Microsoft Entra ID. The environment
+comes from the Terraform workspace (`terraform.workspace`), not a variable.
+
+- **Permissions:** the identity that applies it needs Security Administrator in Microsoft Entra ID, or
+  equivalent permissions. Owner of the subscription is not enough.
+- **Cost:** Sentinel writes the whole directory to the `IdentityInfo` table, which is billed.
 
 Run it with `just e2e minimal`, which applies the stack then always destroys it.
 

@@ -1,97 +1,41 @@
-variable "workspace_id" {
-  description = "Resource id of the Sentinel-onboarded Log Analytics workspace the settings live under (the azapi parent_id)."
-  type        = string
+variable "anomalies_enabled" {
+  description = <<-EOT
+    Sentinel's Anomalies setting, which switches anomaly detection for the workspace. true turns it
+    on, false turns it off, and null, the default, leaves it as it is. Sentinel turns it on by
+    itself when it onboards a workspace.
 
-  validation {
-    condition     = can(regex("(?i)/providers/Microsoft\\.OperationalInsights/workspaces/[^/]+$", var.workspace_id))
-    error_message = "workspace_id must be a Log Analytics workspace resource id."
-  }
-}
+    Neither terraform destroy nor going back to null changes the setting.
+  EOT
 
-variable "sentinel_onboarding_id" {
-  description = "Optional: the id of the workspace's Sentinel onboarding state resource (the sentinel module's onboarding_id, or the log-analytics-workspace module's sentinel_onboarding_ids output). Passing it makes every setting wait for onboarding to complete, closing the race where a freshly onboarded workspace answers 400 not-onboarded to the first call. Omit for a workspace that is already onboarded."
-  type        = string
-  default     = null
+  type    = bool
+  default = null
 }
 
 variable "api_version" {
-  description = <<-EOT
-    API version for Microsoft.SecurityInsights/settings and entityQueries.
-
-    Both are PREVIEW ONLY. They are absent from every stable version to date, including 2025-09-01,
-    so there is no stable version to pin instead and a preview version is not a shortcut here.
-    Variablised so consumers are never pinned to this module's release cadence.
-  EOT
-
-  type    = string
-  default = "2025-10-01-preview"
+  description = "API version for Microsoft.SecurityInsights/settings and entityQueries. Only preview versions have them."
+  type        = string
+  default     = "2025-10-01-preview"
+  nullable    = false
 
   validation {
     condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$", var.api_version))
-    error_message = "api_version must look like 2025-10-01-preview or 2025-09-01."
-  }
-}
-
-# -------------------------------------------------------------------------------------------------
-# The four settings kinds. Each is a workspace singleton whose resource name IS its kind, so none of
-# them takes a name.
-#
-# Presence is the toggle. A PUT enables the setting and a DELETE disables it, which has a
-# consequence worth stating plainly: setting one of the booleans below to false does not turn a
-# setting off unless this module turned it on. Terraform only deletes what it created, so a setting
-# enabled by hand in the portal stays enabled and unmanaged. To take it over, enable it here once so
-# the module owns it, then set it to false.
-# -------------------------------------------------------------------------------------------------
-
-variable "ueba" {
-  description = <<-EOT
-    User and Entity Behaviour Analytics, or null to leave it unmanaged.
-
-    data_sources are the tables UEBA enriches. Each one has to actually be flowing into the
-    workspace: naming a table with no connector behind it is accepted by the API and simply
-    produces no behavioural data, which looks identical to UEBA not working.
-
-    UEBA itself costs nothing extra, but it writes to tables of its own, such as BehaviorAnalytics
-    and IdentityInfo, which are billed like any other. The sign-in logs it reads need Entra ID P1 or
-    P2 before they can be sent to the workspace.
-  EOT
-
-  type = object({
-    data_sources = list(string)
-  })
-
-  default = null
-
-  validation {
-    condition = var.ueba == null ? true : alltrue([
-      for data_source in var.ueba.data_sources :
-      contains(["AuditLogs", "AzureActivity", "SecurityEvent", "SigninLogs"], data_source)
-    ])
-    error_message = "ueba data_sources must be drawn from AuditLogs, AzureActivity, SecurityEvent, SigninLogs."
-  }
-
-  validation {
-    condition     = var.ueba == null ? true : length(var.ueba.data_sources) > 0
-    error_message = "ueba needs at least one data source. Set ueba = null to leave the setting unmanaged instead."
-  }
-
-  validation {
-    condition     = var.ueba == null ? true : length(var.ueba.data_sources) == length(distinct(var.ueba.data_sources))
-    error_message = "ueba data_sources contains duplicates."
+    error_message = "api_version has to look like 2025-10-01-preview."
   }
 }
 
 variable "entity_analytics" {
   description = <<-EOT
-    Entity analytics, or null to leave it unmanaged. entity_providers are the identity directories
-    synced into the IdentityInfo table, which is what gives an entity page its context.
+    Entity analytics: the directories whose users Sentinel syncs to the IdentityInfo table. null, the
+    default, leaves the setting alone. Taking it out again later turns it off.
 
-    AzureActiveDirectory syncs Entra ID. ActiveDirectory syncs on-premises AD, and needs Defender
-    for Identity connected; naming it without that connection yields an empty sync rather than an
-    error.
+    entity_providers is the whole list, so a directory you leave out is switched off:
 
-    This is the setting UEBA depends on for identity enrichment, so enabling ueba without it is
-    usually a half-configuration.
+    - `AzureActiveDirectory`: Microsoft Entra ID.
+    - `ActiveDirectory`: on-premises Active Directory. It needs Microsoft Defender for Identity, with its
+      sensor on a domain controller.
+
+    IdentityInfo is billed like any other table. Sentinel syncs the whole directory every 14 days, and
+    each changed user in between.
   EOT
 
   type = object({
@@ -101,104 +45,76 @@ variable "entity_analytics" {
   default = null
 
   validation {
-    condition = var.entity_analytics == null ? true : alltrue([
-      for provider in var.entity_analytics.entity_providers :
-      contains(["ActiveDirectory", "AzureActiveDirectory"], provider)
-    ])
-    error_message = "entity_analytics entity_providers must be drawn from ActiveDirectory, AzureActiveDirectory."
+    condition = var.entity_analytics == null || try(alltrue([
+      for provider in var.entity_analytics.entity_providers : contains(["ActiveDirectory", "AzureActiveDirectory"], provider)
+    ]), false)
+    error_message = "entity_analytics.entity_providers can have ActiveDirectory and AzureActiveDirectory."
   }
 
   validation {
-    condition     = var.entity_analytics == null ? true : length(var.entity_analytics.entity_providers) > 0
-    error_message = "entity_analytics needs at least one entity provider. Set entity_analytics = null to leave the setting unmanaged instead."
+    condition     = var.entity_analytics == null || try(length(var.entity_analytics.entity_providers) > 0, false)
+    error_message = "entity_analytics.entity_providers is empty. Name at least one directory, or set entity_analytics = null."
   }
 
   validation {
-    condition     = var.entity_analytics == null ? true : length(var.entity_analytics.entity_providers) == length(distinct(var.entity_analytics.entity_providers))
-    error_message = "entity_analytics entity_providers contains duplicates."
+    condition     = var.entity_analytics == null || try(length(distinct(var.entity_analytics.entity_providers)) == length(var.entity_analytics.entity_providers), false)
+    error_message = "entity_analytics.entity_providers names a directory twice. Name each one once."
   }
 }
-
-variable "anomalies_enabled" {
-  description = <<-EOT
-    Whether the Anomalies setting is enabled. This is the workspace level switch for Sentinel's
-    built-in anomaly detection; the individual anomaly rules and their observation tuning belong to
-    the sentinel-alert-rule module, not here.
-
-    The setting carries no writable properties: it exists or it does not. See the note above about
-    false not disabling something this module never enabled.
-  EOT
-
-  type    = bool
-  default = false
-}
-
-variable "eyes_on_enabled" {
-  description = <<-EOT
-    Whether the EyesOn setting is enabled. EyesOn permits Microsoft engineers to access workspace
-    data when investigating a support case or improving detections.
-
-    This is a data governance decision rather than a detection one, so it is off by default and
-    should be a deliberate, recorded choice in any regulated estate.
-  EOT
-
-  type    = bool
-  default = false
-}
-
-# -------------------------------------------------------------------------------------------------
-# Entity queries.
-# -------------------------------------------------------------------------------------------------
 
 variable "entity_queries" {
   description = <<-EOT
-    Custom activities, keyed by a handle of your choice. Each is a query that adds rows to the
-    timeline of a user's or host's entity page, which is where an analyst decides what an alert
-    means, and is otherwise set up by hand in every workspace.
+    Custom activities: queries that add lines to the timeline of an entity page. The map key is a name of
+    your choice, and another key makes another activity.
 
-    Only the Activity kind can be created. Expansion and Insight queries are Microsoft's own
-    templates and are read only.
+    Once a workspace has one custom activity, its entity pages show only custom activities. To keep one of
+    Microsoft's, create it here from its template.
 
-    input_entity_type is Account or Host. The API lists more types, but Microsoft documents custom
-    activities for users and hosts only.
+    - `title`: the activity's name.
+    - `content`: its line on the timeline. It can use the columns of the result, such as {{IPAddress}}, and
+      {{Count}}, which turns rows with the same values into one line.
+    - `input_entity_type`: Account, Host or AzureResource, the types Microsoft ships activities for. The API
+      accepts more.
+    - `query`: KQL that compares with at least one identifier of the entity, written without spaces inside
+      the braces. The result needs TimeGenerated and can have up to 10 columns.
+    - `required_input_fields_sets`: the identifiers an entity needs for the activity to run. The sets are
+      alternatives: [["Account_AadUserId"], ["Account_Name", "Account_UPNSuffix"]] takes an account with
+      either. With several sets, join the comparisons in the query with or. Leave it out when the query
+      copes with a missing identifier itself.
+    - `entities_filter`: only entities that match, such as { Host_OsFamily = ["Windows"] }.
+    - `template_name`: the id of the template the activity comes from.
+    - `name`: the activity's own name, a GUID. Only to take over one that exists.
 
-    query names the entity by its identifiers, and Sentinel needs at least one:
-      Account  {{Account_Sid}}, {{Account_AadUserId}}, or {{Account_Name}} together with
-               {{Account_NTDomain}} or {{Account_UPNSuffix}}
-      Host     {{Host_AzureID}}, {{Host_OMSAgentID}}, or {{Host_HostName}} or {{Host_NetBiosName}}
-               together with {{Host_NTDomain}} or {{Host_DnsDomain}}
-    The result needs TimeGenerated, which places a row on the timeline, and can have up to 10
-    columns.
+    The identifiers of each type:
 
-    required_input_fields_sets says which identifiers an entity needs for the activity to run. The
-    sets are alternatives: [["Account_Name", "Account_UPNSuffix"], ["Account_AadUserId"]] is met by
-    an account with either. Put every identifier the query uses in one of them. With more than one
-    set, join the comparisons in the query with or, because an entity that meets one set may lack
-    what the others ask for. Check blocks warn about a query without an identifier and about an
-    identifier that no set asks for.
-
-    content is the line on the timeline. It can name the columns of the result, such as
-    {{IPAddress}}, and {{Count}}, which turns rows with the same values into one line.
-
-    name overrides the generated resource name, which is otherwise derived deterministically from
-    the map key. Set it only when adopting an activity that already exists.
+    - Account: {{Account_AadUserId}}, {{Account_Sid}}, or {{Account_Name}} with {{Account_NTDomain}} or
+      {{Account_UPNSuffix}}.
+    - Host: {{Host_AzureID}}, {{Host_OMSAgentID}}, or {{Host_HostName}} or {{Host_NetBiosName}} with
+      {{Host_NTDomain}} or {{Host_DnsDomain}}.
+    - AzureResource: {{AzureResource_ResourceId}}.
   EOT
 
   type = map(object({
     title             = string
     content           = string
-    query             = string
     input_entity_type = string
+    query             = string
 
-    required_input_fields_sets = list(list(string))
-
-    description     = optional(string)
-    entities_filter = optional(map(list(string)))
-    enabled         = optional(bool, true)
-    name            = optional(string)
+    description                = optional(string)
+    enabled                    = optional(bool, true)
+    entities_filter            = optional(map(list(string)), {})
+    name                       = optional(string)
+    required_input_fields_sets = optional(list(list(string)), [])
+    template_name              = optional(string)
   }))
 
-  default = {}
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for query in var.entity_queries : can(regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", query.name)) if query.name != null])
+    error_message = "Every name in entity_queries has to be a GUID. Leave it out to have one made from the map key."
+  }
 
   validation {
     condition = alltrue([
@@ -209,46 +125,53 @@ variable "entity_queries" {
         "SubmissionMail", "URL",
       ], query.input_entity_type)
     ])
-    error_message = "entity_queries input_entity_type must be a supported Sentinel entity type: Account, AzureResource, CloudApplication, DNS, File, FileHash, Host, HuntingBookmark, IP, IoTDevice, MailCluster, MailMessage, Mailbox, Malware, Nic, Process, RegistryKey, RegistryValue, SecurityAlert, SecurityGroup, SubmissionMail, URL."
+    error_message = "Every input_entity_type in entity_queries has to be an entity type of the API, such as Account, Host or AzureResource."
   }
 
   validation {
-    condition     = alltrue([for query in var.entity_queries : length(query.required_input_fields_sets) > 0])
-    error_message = "Each entity query needs at least one required input field set. An empty list means the activity can never match an entity, so it would never appear."
+    condition = alltrue(flatten([
+      for query in var.entity_queries : [for text in [query.title, query.content, query.query] : try(trimspace(text) != "", false)]
+    ]))
+    error_message = "Every activity in entity_queries needs a title, a content and a query."
   }
 
   validation {
-    condition = alltrue([
-      for query in var.entity_queries :
-      alltrue([for field_set in query.required_input_fields_sets : length(field_set) > 0])
+    condition = alltrue(flatten([
+      for query in var.entity_queries : [
+        for identifiers in query.required_input_fields_sets : try(length(identifiers) > 0 && length(compact(identifiers)) == length(identifiers), false)
+      ]
+    ]))
+    error_message = "A set in required_input_fields_sets is empty or has an empty identifier. Name the identifiers it asks for, or leave the set out."
+  }
+
+  validation {
+    condition = length(distinct([for query in var.entity_queries : lower(query.name) if query.name != null])) == length([
+      for query in var.entity_queries : query.name if query.name != null
     ])
-    error_message = "An entity query has an empty required input field set. Remove the empty set rather than shipping one that matches nothing."
-  }
-
-  validation {
-    condition     = alltrue([for query in var.entity_queries : trimspace(query.query) != ""])
-    error_message = "Each entity query needs a non-empty query."
+    error_message = "Two activities in entity_queries have the same name. Give each its own, or leave name out."
   }
 }
 
-# -------------------------------------------------------------------------------------------------
-# azapi behaviour.
-# -------------------------------------------------------------------------------------------------
+variable "eyes_on_enabled" {
+  description = <<-EOT
+    Sentinel's EyesOn setting. true turns it on, false turns it off, and null, the default, leaves it
+    as it is. Sentinel turns it on by itself when it onboards a workspace, and deleting the setting,
+    which false does, is the only way to turn it off.
 
-variable "schema_validation_enabled" {
-  description = "azapi's embedded schema validation. Left on, plans catch typos early; the embedded schema can lag a brand-new api_version, so turn it off if a plan rejects a property the live API accepts."
-  type        = bool
-  default     = true
-}
+    Microsoft does not document what EyesOn permits. It may be the portal's "How do we use your
+    data?", which a [third-party page](https://securitydocs.pages.dev/Sentinel/Configuration/settings)
+    describes as letting Microsoft's engineers use the workspace's data to tune their models, with a
+    way to opt out. That page does not name EyesOn.
 
-variable "retry_error_message_regex" {
-  description = "Optional azapi retry: a list of regexes matched against error messages that should be retried (Sentinel occasionally answers a transient conflict while workspace onboarding settles)."
-  type        = list(string)
-  default     = null
+    Neither terraform destroy nor going back to null changes the setting.
+  EOT
+
+  type    = bool
+  default = null
 }
 
 variable "resource_timeouts" {
-  description = "Per-operation timeouts applied to every resource this module creates."
+  description = "How long each operation on a setting or an activity may take."
 
   type = object({
     create = optional(string, "30m")
@@ -257,5 +180,68 @@ variable "resource_timeouts" {
     delete = optional(string, "30m")
   })
 
-  default = {}
+  default  = {}
+  nullable = false
+}
+
+variable "retry_error_message_regex" {
+  description = "Regular expressions for errors to retry until the operation's timeout. Do not match a not-found answer: a setting deleted outside Terraform would then fail every plan."
+  type        = list(string)
+  default     = []
+  nullable    = false
+}
+
+variable "schema_validation_enabled" {
+  description = "Check the settings and activities against the azapi provider's own schema at plan. Turn it off only for an api_version that the provider does not know yet."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "sentinel_onboarding_id" {
+  description = "Id of the workspace's Sentinel onboarding state, for a run that also onboards the workspace: everything here then waits for the onboarding. The sentinel module has it as onboarding_id, and the log-analytics-workspace module in sentinel_onboarding_ids."
+  type        = string
+  default     = null
+}
+
+variable "ueba" {
+  description = <<-EOT
+    User and Entity Behaviour Analytics (UEBA). null, the default, leaves the setting alone. Taking it
+    out again later turns it off. It works on the users that entity_analytics syncs.
+
+    data_sources is the whole list, so a table you leave out is switched off. The API lists AuditLogs,
+    AzureActivity, SecurityEvent (which stands for WindowsEvent as well) and SigninLogs. Microsoft has more,
+    such as AWSCloudTrail and Okta_CL, that can only be turned on in the Defender portal, and does not document
+    how the API writes them. If you turned some on there, import the setting first and copy their names
+    from the plan, or the apply may switch them off.
+
+    UEBA costs nothing extra, but the tables it writes to, such as BehaviorAnalytics, are billed.
+  EOT
+
+  type = object({
+    data_sources = list(string)
+  })
+
+  default = null
+
+  validation {
+    condition     = var.ueba == null || try(length(var.ueba.data_sources) > 0, false)
+    error_message = "ueba.data_sources is empty. Name at least one table, or set ueba = null."
+  }
+
+  validation {
+    condition     = var.ueba == null || try(length(distinct(compact(var.ueba.data_sources))) == length(var.ueba.data_sources), false)
+    error_message = "ueba.data_sources names a table twice, or has an empty name. Name each table once."
+  }
+}
+
+variable "workspace_id" {
+  description = "Resource id of the Log Analytics workspace that has Sentinel."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("(?i)/providers/Microsoft\\.OperationalInsights/workspaces/[^/]+$", var.workspace_id))
+    error_message = "workspace_id has to be the resource id of a Log Analytics workspace, which ends in /workspaces/<name>. The id of an onboarding goes in sentinel_onboarding_id."
+  }
 }

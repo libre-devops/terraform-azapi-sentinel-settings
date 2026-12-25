@@ -1,74 +1,143 @@
 locals {
-  # Dependency threading, not data: referencing var.sentinel_onboarding_id here makes every setting
-  # wait for whatever resource the caller passed as it (the Sentinel onboarding state), because
-  # module input expressions carry graph edges. Both branches yield the same value on purpose; only
-  # the edge matters. Without it, settings on a freshly onboarded workspace race the onboarding and
-  # the first call answers 400 not-onboarded.
-  parent_workspace_id = var.sentinel_onboarding_id == null ? var.workspace_id : var.workspace_id
+  # Both branches give the workspace id. Reading the onboarding id makes everything here wait for it.
+  workspace_id = var.sentinel_onboarding_id == null ? var.workspace_id : var.workspace_id
 
-  # Each settings kind is a workspace singleton whose resource NAME is the kind, so these become
-  # single-entry maps rather than counts and every reference stays name-addressed.
-  ueba_map             = var.ueba == null ? {} : { Ueba = var.ueba }
-  entity_analytics_map = var.entity_analytics == null ? {} : { EntityAnalytics = var.entity_analytics }
-  anomalies_map        = var.anomalies_enabled ? { Anomalies = true } : {}
-  eyes_on_map          = var.eyes_on_enabled ? { EyesOn = true } : {}
+  settings_type = "Microsoft.SecurityInsights/settings@${var.api_version}"
 
-  # Deterministic resource names. Entity queries are GUID-named children in the portal; here the map
-  # key stays the readable handle and the deployed name derives from it with uuidv5, so it is stable
-  # across plans and applies with no random provider, and overridable per query for imports of
-  # activities that already exist.
+  # A setting's name is its kind. The lists are sorted because azapi compares them by position.
+  settings = merge(
+    var.entity_analytics == null ? {} : { EntityAnalytics = { entityProviders = sort(var.entity_analytics.entity_providers) } },
+    var.ueba == null ? {} : { Ueba = { dataSources = sort(var.ueba.data_sources) } },
+  )
+
+  switches = {
+    for kind, on in { Anomalies = var.anomalies_enabled, EyesOn = var.eyes_on_enabled } : kind => on if on != null
+  }
+
+  # Sentinel names an activity with a GUID. This one comes from the map key, so it never changes by itself.
   entity_query_names = {
     for key, query in var.entity_queries :
     key => coalesce(query.name, uuidv5("url", "https://libredevops.org/sentinel-entity-query/${key}"))
   }
-}
 
-# UEBA. dataSources is the whole writable surface; isEnabled is read only and follows the resource's
-# existence, so a PUT enables and a DELETE disables.
-resource "azapi_resource" "ueba" {
-  for_each = local.ueba_map
+  activity_type = "Microsoft.SecurityInsights/entityQueries@${var.api_version}"
 
-  type      = "Microsoft.SecurityInsights/settings@${var.api_version}"
-  name      = each.key
-  parent_id = local.parent_workspace_id
-
-  body = {
-    kind = "Ueba"
-    properties = {
-      dataSources = each.value.data_sources
+  # null is sent on purpose: azapi sees no change when an attribute is only missing.
+  activities = {
+    for key, query in var.entity_queries : key => {
+      kind = "Activity"
+      properties = {
+        title                   = query.title
+        content                 = query.content
+        description             = query.description
+        enabled                 = query.enabled
+        entitiesFilter          = query.entities_filter
+        inputEntityType         = query.input_entity_type
+        queryDefinitions        = { query = query.query }
+        requiredInputFieldsSets = query.required_input_fields_sets
+        templateName            = query.template_name
+      }
     }
   }
 
-  schema_validation_enabled = var.schema_validation_enabled
-
-  retry = var.retry_error_message_regex == null ? null : { error_message_regex = var.retry_error_message_regex }
-
-  timeouts {
-    create = var.resource_timeouts.create
-    read   = var.resource_timeouts.read
-    update = var.resource_timeouts.update
-    delete = var.resource_timeouts.delete
-  }
+  retry = length(var.retry_error_message_regex) == 0 ? null : { error_message_regex = var.retry_error_message_regex }
 }
 
-# Entity analytics: which identity directories sync into IdentityInfo.
+# Sentinel refuses an update without the setting's current etag, and azapi_resource does not send it:
+# https://github.com/Azure/bicep-types-az/issues/1557. So azapi_resource only creates and deletes the two
+# settings and the activities, and azapi_update_resource, which reads the etag first, changes them.
 resource "azapi_resource" "entity_analytics" {
-  for_each = local.entity_analytics_map
+  count = var.entity_analytics == null ? 0 : 1
 
-  type      = "Microsoft.SecurityInsights/settings@${var.api_version}"
-  name      = each.key
-  parent_id = local.parent_workspace_id
+  type      = local.settings_type
+  parent_id = local.workspace_id
+  name      = "EntityAnalytics"
 
   body = {
-    kind = "EntityAnalytics"
-    properties = {
-      entityProviders = each.value.entity_providers
-    }
+    kind       = "EntityAnalytics"
+    properties = local.settings.EntityAnalytics
   }
 
   schema_validation_enabled = var.schema_validation_enabled
+  retry                     = local.retry
 
-  retry = var.retry_error_message_regex == null ? null : { error_message_regex = var.retry_error_message_regex }
+  timeouts {
+    create = var.resource_timeouts.create
+    read   = var.resource_timeouts.read
+    update = var.resource_timeouts.update
+    delete = var.resource_timeouts.delete
+  }
+
+  lifecycle {
+    ignore_changes = [body, schema_validation_enabled, type]
+  }
+}
+
+resource "azapi_resource" "ueba" {
+  count = var.ueba == null ? 0 : 1
+
+  type      = local.settings_type
+  parent_id = local.workspace_id
+  name      = "Ueba"
+
+  body = {
+    kind       = "Ueba"
+    properties = local.settings.Ueba
+  }
+
+  schema_validation_enabled = var.schema_validation_enabled
+  retry                     = local.retry
+
+  timeouts {
+    create = var.resource_timeouts.create
+    read   = var.resource_timeouts.read
+    update = var.resource_timeouts.update
+    delete = var.resource_timeouts.delete
+  }
+
+  lifecycle {
+    ignore_changes = [body, schema_validation_enabled, type]
+  }
+
+  # UEBA works on the identities that entity analytics syncs.
+  depends_on = [azapi_resource.entity_analytics]
+}
+
+resource "azapi_update_resource" "setting" {
+  for_each = local.settings
+
+  type      = local.settings_type
+  parent_id = local.workspace_id
+  name      = each.key
+
+  body = {
+    kind       = each.key
+    properties = each.value
+  }
+
+  retry = local.retry
+
+  timeouts {
+    create = var.resource_timeouts.create
+    read   = var.resource_timeouts.read
+    update = var.resource_timeouts.update
+    delete = var.resource_timeouts.delete
+  }
+
+  depends_on = [azapi_resource.entity_analytics, azapi_resource.ueba]
+}
+
+# Sentinel turns Anomalies and EyesOn on when it onboards a workspace, so there is nothing to create. The setting
+# being there is what turns it on, and deleting it turns it off.
+resource "azapi_resource_action" "switch" {
+  for_each = local.switches
+
+  type        = local.settings_type
+  resource_id = "${local.workspace_id}/providers/Microsoft.SecurityInsights/settings/${each.key}"
+  method      = each.value ? "PUT" : "DELETE"
+  body        = each.value ? { kind = each.key, properties = {} } : null
+
+  retry = local.retry
 
   timeouts {
     create = var.resource_timeouts.create
@@ -78,87 +147,51 @@ resource "azapi_resource" "entity_analytics" {
   }
 }
 
-# Anomalies and EyesOn carry no writable properties at all: the empty properties object is the
-# documented request body, and presence is the entire toggle.
-resource "azapi_resource" "anomalies" {
-  for_each = local.anomalies_map
+# An action never looks at its setting again. This read is for the check that does, in checks.tf. A setting that is
+# off is not there, and neither is one of a workspace that has been deleted.
+data "azapi_resource" "switch" {
+  for_each = local.switches
 
-  type      = "Microsoft.SecurityInsights/settings@${var.api_version}"
-  name      = each.key
-  parent_id = local.parent_workspace_id
+  type                   = local.settings_type
+  resource_id            = "${local.workspace_id}/providers/Microsoft.SecurityInsights/settings/${each.key}"
+  ignore_not_found       = true
+  response_export_values = { on = "properties.isEnabled" }
 
-  body = {
-    kind       = "Anomalies"
-    properties = {}
-  }
-
-  schema_validation_enabled = var.schema_validation_enabled
-
-  retry = var.retry_error_message_regex == null ? null : { error_message_regex = var.retry_error_message_regex }
+  retry = local.retry
 
   timeouts {
-    create = var.resource_timeouts.create
-    read   = var.resource_timeouts.read
-    update = var.resource_timeouts.update
-    delete = var.resource_timeouts.delete
+    read = var.resource_timeouts.read
+  }
+
+  depends_on = [azapi_resource_action.switch]
+}
+
+# The time of the plan that first set a switch. In that plan the check has nothing to compare yet, and a check
+# that cannot be decided fails a caller's plan-only terraform test.
+resource "terraform_data" "first_plan" {
+  count = length(local.switches) == 0 ? 0 : 1
+
+  input = plantimestamp()
+
+  lifecycle {
+    ignore_changes = [input]
   }
 }
 
-resource "azapi_resource" "eyes_on" {
-  for_each = local.eyes_on_map
-
-  type      = "Microsoft.SecurityInsights/settings@${var.api_version}"
-  name      = each.key
-  parent_id = local.parent_workspace_id
-
-  body = {
-    kind       = "EyesOn"
-    properties = {}
-  }
-
-  schema_validation_enabled = var.schema_validation_enabled
-
-  retry = var.retry_error_message_regex == null ? null : { error_message_regex = var.retry_error_message_regex }
-
-  timeouts {
-    create = var.resource_timeouts.create
-    read   = var.resource_timeouts.read
-    update = var.resource_timeouts.update
-    delete = var.resource_timeouts.delete
-  }
-}
-
-# Custom entity activities. Optional properties overlay through merge so a null is never sent, which
-# matters because the API treats an explicit null differently from an absent property.
 resource "azapi_resource" "entity_queries" {
-  for_each = var.entity_queries
+  for_each = local.activities
 
-  type      = "Microsoft.SecurityInsights/entityQueries@${var.api_version}"
+  type      = local.activity_type
+  parent_id = local.workspace_id
   name      = local.entity_query_names[each.key]
-  parent_id = local.parent_workspace_id
+  body      = each.value
 
-  body = {
-    kind = "Activity"
-    properties = merge(
-      {
-        title                   = each.value.title
-        content                 = each.value.content
-        inputEntityType         = each.value.input_entity_type
-        requiredInputFieldsSets = each.value.required_input_fields_sets
-        enabled                 = each.value.enabled
-
-        queryDefinitions = {
-          query = each.value.query
-        }
-      },
-      each.value.description != null ? { description = each.value.description } : {},
-      each.value.entities_filter != null ? { entitiesFilter = each.value.entities_filter } : {},
-    )
-  }
+  # azapi does not notice a filter that is taken out, so an activity whose filters change is deleted and created
+  # again, under the same GUID.
+  replace_triggers_external_values = [each.value.properties.entitiesFilter]
 
   schema_validation_enabled = var.schema_validation_enabled
-
-  retry = var.retry_error_message_regex == null ? null : { error_message_regex = var.retry_error_message_regex }
+  retry                     = local.retry
 
   timeouts {
     create = var.resource_timeouts.create
@@ -166,4 +199,28 @@ resource "azapi_resource" "entity_queries" {
     update = var.resource_timeouts.update
     delete = var.resource_timeouts.delete
   }
+
+  lifecycle {
+    ignore_changes = [body, schema_validation_enabled, type]
+  }
+}
+
+resource "azapi_update_resource" "entity_query" {
+  for_each = local.activities
+
+  type      = local.activity_type
+  parent_id = local.workspace_id
+  name      = local.entity_query_names[each.key]
+  body      = each.value
+
+  retry = local.retry
+
+  timeouts {
+    create = var.resource_timeouts.create
+    read   = var.resource_timeouts.read
+    update = var.resource_timeouts.update
+    delete = var.resource_timeouts.delete
+  }
+
+  depends_on = [azapi_resource.entity_queries]
 }

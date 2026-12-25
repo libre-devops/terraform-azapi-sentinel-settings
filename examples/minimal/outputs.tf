@@ -1,5 +1,5 @@
 output "enabled_settings" {
-  description = "The settings kinds enabled by this example."
+  description = "The settings this example turns on."
   value       = module.sentinel_settings.enabled_settings
 }
 
